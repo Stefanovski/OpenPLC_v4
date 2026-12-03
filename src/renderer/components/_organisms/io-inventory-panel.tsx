@@ -1,4 +1,3 @@
-import { Modal, ModalContent, ModalTitle } from '@root/renderer/components/_molecules/modal'
 import { openPLCStoreBase, useOpenPLCStore } from '@root/renderer/store'
 import {
   beginIoObservation,
@@ -26,9 +25,7 @@ export function IoInventoryPanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [now, setNow] = useState(Date.now())
-  const [rescanConfirm, setRescanConfirm] = useState(false)
   const [scanMessage, setScanMessage] = useState('')
-  const [confirm, setConfirm] = useState(false)
   const [selected, setSelected] = useState(1)
   const epoch = useRef(0)
   const observationId = useRef(0)
@@ -45,8 +42,6 @@ export function IoInventoryPanel() {
       matching && cached.state !== 'success' ? 'Last read was not completed successfully; read hardware again.' : '',
     )
     setBusy(false)
-    setConfirm(false)
-    setRescanConfirm(false)
     setScanMessage('')
     setHost(initialHost)
     return () => {
@@ -59,9 +54,8 @@ export function IoInventoryPanel() {
     return () => clearInterval(timer)
   }, [])
   const fresh = !!snapshot && snapshot.host === host && now - snapshot.readAt < 30000 && !error && snapshot.verified
-  const scan = async (activate = false) => {
+  const scan = async () => {
     if (busy) return
-    setRescanConfirm(false)
     const generation = ++epoch.current
     const scanId = beginIoObservation({
       projectPath: project.meta.path,
@@ -75,24 +69,23 @@ export function IoInventoryPanel() {
     setError('')
     setScanMessage('')
     try {
-      const activation = activate ? await window.bridge.rescanIoHardware(host) : undefined
-      const result = activation ?? (await window.bridge.readIoInventory(host))
+      const result = await window.bridge.rescanIoHardware(host)
       if (generation !== epoch.current) return
       if (result.success) {
         finishIoObservation(scanId, result.inventory)
         setSnapshot(result.inventory)
         setNow(Date.now())
-        if (activation?.success) {
-          const added = activation.addedSlots.length
-            ? `Activated slots: ${activation.addedSlots.join(', ')}.`
-            : 'Scan completed; no new modules.'
-          setScanMessage(
-            added +
-              (activation.plcOnlySlots.length
-                ? ` Slots ${activation.plcOnlySlots.join(', ')} are available to the PLC; Anybus / PROFINET mapping requires a generator restart.`
-                : ''),
-          )
-        }
+        setScanMessage(
+          [
+            result.notice,
+            result.addedSlots.length ? `Activated slots: ${result.addedSlots.join(', ')}.` : '',
+            result.plcOnlySlots.length
+              ? `Slots ${result.plcOnlySlots.join(', ')} are available to the PLC. Anybus / PROFINET mapping requires a generator restart.`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
       } else {
         finishIoObservation(scanId)
         setError(result.error)
@@ -137,7 +130,7 @@ export function IoInventoryPanel() {
     if (!fresh || !snapshot || busy) return
     if (openPLCStoreBase.getState().project.meta.path !== project.meta.path) return
     setLayout(snapshot.modules.map(({ slot, type }) => ({ slot, type })))
-    setConfirm(false)
+    setScanMessage('Layout applied. Save the project to keep it.')
   }
   return (
     <section
@@ -161,19 +154,14 @@ export function IoInventoryPanel() {
               setSnapshot(undefined)
               setError('')
               setScanMessage('')
-              setRescanConfirm(false)
             }}
           />
         </label>
-        <button className={button} disabled={busy || !host} onClick={() => setRescanConfirm(true)}>
-          {busy ? 'Reading…' : 'Read hardware…'}
+        <button className={button} disabled={busy || !host} onClick={() => void scan()}>
+          {busy ? 'Scanning…' : 'Scan Hardware'}
         </button>
-        <button
-          className={button}
-          disabled={!fresh || busy}
-          onClick={() => setConfirm(true)}
-        >
-          Use detected layout…
+        <button className={button} disabled={!fresh || busy} onClick={adopt}>
+          Use Layout
         </button>
       </div>
       {scanMessage && <p role='status'>{scanMessage}</p>}
@@ -181,8 +169,8 @@ export function IoInventoryPanel() {
         {error
           ? `IO operation failed: ${error}. Previous data is not current.`
           : snapshot
-            ? `Read ${new Date(snapshot.readAt).toLocaleTimeString()} from ${snapshot.host}${!snapshot.verified ? ' — all type registers are zero: empty hardware and unsupported firmware cannot be distinguished.' : !fresh ? ' — snapshot expired; read hardware again.' : ' — verified inventory.'}`
-            : 'No hardware read yet. The project layout remains available offline.'}
+            ? `Scanned ${new Date(snapshot.readAt).toLocaleTimeString()} from ${snapshot.host}${!snapshot.verified ? ' — live hardware not verified.' : !fresh ? ' — scan expired.' : ' — verified inventory.'}`
+            : 'Scan to detect the modules fitted to the generator.'}
       </p>
       <div className='overflow-x-auto'>
         <table className='w-full border-collapse text-left'>
@@ -262,54 +250,6 @@ export function IoInventoryPanel() {
           comments; pending global declaration code is not analysed here.
         </p>
       </div>
-      <p className='text-neutral-500'>
-        Read hardware retrieves the current inventory. Scan and activate detects powered modules in previously empty
-        slots and enables their PLC IO exchange. Project addresses and expected layout are only changed separately.
-      </p>
-      <Modal open={rescanConfirm} onOpenChange={setRescanConfirm}>
-        <ModalContent className='h-fit max-h-[85vh] w-[520px] overflow-auto text-neutral-950 dark:text-neutral-100'>
-          <ModalTitle>Read IO hardware</ModalTitle>
-          <p className='text-sm'>
-            Scan generator {host} for newly powered cards. New output cards will use the current PLC output values
-            immediately. Existing modules and PLC run mode are retained. No compilation or PLC download is performed.
-          </p>
-          <p className='text-sm'>
-            This adds cards to empty slots; replacing a known card requires a restart. New cards are available to the
-            PLC immediately; Anybus / PROFINET mapping is updated at the next generator start.
-          </p>
-          <div className='flex justify-end gap-2'>
-            <button className={button} onClick={() => setRescanConfirm(false)}>
-              Cancel
-            </button>
-            <button className={button} disabled={busy || !host} onClick={() => void scan()}>
-              Read inventory only
-            </button>
-            <button className={button} disabled={busy || !host} onClick={() => void scan(true)}>
-              Scan and activate
-            </button>
-          </div>
-        </ModalContent>
-      </Modal>
-      <Modal open={confirm} onOpenChange={setConfirm}>
-        <ModalContent className='h-fit max-h-[85vh] w-[520px] overflow-auto text-neutral-950 dark:text-neutral-100'>
-          <ModalTitle>Use detected IO layout?</ModalTitle>
-          <p className='text-sm'>
-            Replace the project's expected module layout with the seven detected slots. PLC code and variable addresses
-            stay unchanged. Save the project to persist the layout.
-          </p>
-          <p className='text-sm'>
-            Review any missing or different modules and their affected references before continuing.
-          </p>
-          <div className='flex justify-end gap-2'>
-            <button className={button} onClick={() => setConfirm(false)}>
-              Cancel
-            </button>
-            <button className={button} disabled={!fresh || busy} onClick={adopt}>
-              Use layout
-            </button>
-          </div>
-        </ModalContent>
-      </Modal>
     </section>
   )
 }

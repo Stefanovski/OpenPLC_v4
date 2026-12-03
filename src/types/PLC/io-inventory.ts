@@ -56,5 +56,5 @@ export function ioChannels(slot: number, type: number): { channel: number; input
 }
 
 export type IoRescanResult =
-  | { success: true; inventory: IoInventory; addedSlots: number[]; plcOnlySlots: number[] }
+  | { success: true; inventory: IoInventory; addedSlots: number[]; plcOnlySlots: number[]; notice?: string }
   | { success: false; error: string }
