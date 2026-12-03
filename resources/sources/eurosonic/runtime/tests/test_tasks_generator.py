@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +64,86 @@ class TaskGeneratorTests(unittest.TestCase):
                      'TASK0 = !(tick % 1); TASK1 = !(tick % 5); unassigned_body__();'):
             with self.assertRaises(ValueError):
                 module.generate('void RES0_run__(unsigned long tick) {' + body + '}', tasks)
+
+    def test_exact_interval_boundaries_without_float_rounding(self):
+        for duration, expected in [('TIME#1ns_999999ns', 1), ('T#0.001s', 1),
+                                   ('T#23h_59m_59s_999ms', 86399999),
+                                   ('TIME#1d', 86400000), ('t#1MS', 1)]:
+            with self.subTest(duration=duration):
+                self.assertEqual(module.interval_ms(duration), expected)
+        for duration in ('T#999999ns', 'T#1ms_1ns', 'T#24h_1ms',
+                         'T#1e3ms', 'T#1ms trailing', 'T#NaNs'):
+            with self.subTest(duration=duration), self.assertRaises(ValueError):
+                module.interval_ms(duration)
+
+    def test_duplicate_task_names_are_case_insensitive(self):
+        with self.assertRaisesRegex(ValueError, 'Duplicate PLC task name'):
+            module.parse_tasks(project(2).replace('task1', 'TASK0'))
+
+    def test_task_name_length_and_priority_boundaries(self):
+        for length in (1, 31):
+            st = project(2).replace('task0', 'a' * length).replace('PRIORITY := 1', 'PRIORITY := 31')
+            self.assertEqual(module.parse_tasks(st)[1][2], 31)
+        with self.assertRaises(ValueError):
+            module.parse_tasks(project(2).replace('task0', 'a' * 32))
+
+    def test_escaped_literals_and_c_pragmas_cannot_add_tasks(self):
+        irrelevant = '''
+        'quoted $\' TASK ghost(INTERVAL := T#10ms, PRIORITY := 0);'
+        { const char *s = "} TASK ghost();"; if (1) { /* nested C */ } }
+        (* outer " // (* nested TASK phantom(); *) outer *)
+        '''
+        self.assertEqual(module.parse_tasks(irrelevant + project(2)),
+                         [('TASK0', 10, 0), ('TASK1', 20, 1)])
+        for unfinished in ('(* nested (* comment *)', '{ nested { block }'):
+            with self.assertRaises(ValueError):
+                module.parse_tasks(unfinished + project(2))
+
+    def test_unknown_or_truncated_scheduler_keeps_source_unchanged(self):
+        tasks = [('TASK0', 10, 0), ('TASK1', 20, 1)]
+        for source in ('void OTHER_run__(unsigned long tick) {}',
+                       'void RES0_run__(unsigned long tick) {',
+                       'void RES0_run__(unsigned long tick) { TASK0 = !(tick % 1); }',
+                       'void RES0_run__(unsigned long tick) { TASK0 = !(tick % 1); TASK1 = !(tick % 2); if (UNKNOWN) {} }'):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                module.generate(source, tasks)
+
+    def test_build_directory_can_return_from_multi_to_single_task(self):
+        with tempfile.TemporaryDirectory(prefix='plc-task-transition-') as folder:
+            root = Path(folder)
+            (root / 'src/lib').mkdir(parents=True)
+            resource = 'void RES0_run__(unsigned long tick) { TASK0 = !(tick % 1); TASK1 = !(tick % 2); if (TASK0) { run0(); } if (TASK1) { run1(); } }'
+            library = 'before\n' + module.TIME_DECL + '\nafter\n'
+            glue = 'TIME __CURRENT_TIME;\n'
+            (root / 'src/program.st').write_text(project(2))
+            (root / 'src/Res0.c').write_text(resource)
+            (root / 'src/lib/iec_std_lib.h').write_text(library)
+            (root / 'src/glueVars.c').write_text(glue)
+            module.update_tasks(root)
+            first = (root / 'src/Res0.c').read_text()
+            module.update_tasks(root)
+            self.assertEqual((root / 'src/Res0.c').read_text(), first)
+            self.assertIn('TIME plc_legacy_time;', (root / 'src/glueVars.c').read_text())
+            (root / 'src/program.st').write_text(project(1))
+            module.update_tasks(root)
+            self.assertEqual((root / 'src/Res0.c').read_text(), resource)
+            self.assertEqual((root / 'src/lib/iec_std_lib.h').read_text(), library)
+            self.assertEqual((root / 'src/glueVars.c').read_text(), glue)
+
+    def test_unknown_time_layout_is_rejected_before_any_file_is_written(self):
+        with tempfile.TemporaryDirectory(prefix='plc-task-layout-') as folder:
+            root = Path(folder)
+            (root / 'src/lib').mkdir(parents=True)
+            originals = {'src/program.st': project(2),
+                         'src/Res0.c': 'void RES0_run__(unsigned long tick) { TASK0 = !(tick % 1); TASK1 = !(tick % 2); }',
+                         'src/lib/iec_std_lib.h': 'extern TIME DIFFERENT;',
+                         'src/glueVars.c': 'TIME __CURRENT_TIME;'}
+            for path, content in originals.items():
+                (root / path).write_text(content)
+            with self.assertRaisesRegex(ValueError, 'time storage'):
+                module.update_tasks(root)
+            for path, content in originals.items():
+                self.assertEqual((root / path).read_text(), content)
 
 
 if __name__ == '__main__':

@@ -230,13 +230,25 @@ static plc_debug_result_t get_call_stack(plc_debug_frame_t *frames, uint16_t cap
     return capacity < stored_call_depth ? PLC_DEBUG_RESULT_SIZE_MISMATCH : PLC_DEBUG_RESULT_OK;
 }
 
-static int compare_values(uint16_t type, const uint8_t *left, const uint8_t *right)
+typedef enum
+{
+    PLC_DEBUG_COMPARE_LESS = -1,
+    PLC_DEBUG_COMPARE_EQUAL = 0,
+    PLC_DEBUG_COMPARE_GREATER = 1,
+    PLC_DEBUG_COMPARE_UNSUPPORTED = 2,
+    PLC_DEBUG_COMPARE_UNORDERED = 3
+} plc_debug_comparison_t;
+
+static plc_debug_comparison_t compare_values(uint16_t type, const uint8_t *left, const uint8_t *right)
 {
 #define PLC_DEBUG_COMPARE_VALUE(c_type) do { \
     c_type left_value; c_type right_value; \
     memcpy(&left_value, left, sizeof(left_value)); \
     memcpy(&right_value, right, sizeof(right_value)); \
-    return left_value < right_value ? -1 : (left_value > right_value ? 1 : 0); \
+    if (left_value < right_value) return PLC_DEBUG_COMPARE_LESS; \
+    if (left_value > right_value) return PLC_DEBUG_COMPARE_GREATER; \
+    /* NaN on either side is unordered, not equal. */ \
+    return left_value == right_value ? PLC_DEBUG_COMPARE_EQUAL : PLC_DEBUG_COMPARE_UNORDERED; \
 } while (0)
     switch (type)
     {
@@ -255,7 +267,7 @@ static int compare_values(uint16_t type, const uint8_t *left, const uint8_t *rig
         case PLC_DEBUG_VARIABLE_LINT: PLC_DEBUG_COMPARE_VALUE(int64_t);
         case PLC_DEBUG_VARIABLE_REAL: PLC_DEBUG_COMPARE_VALUE(float);
         case PLC_DEBUG_VARIABLE_LREAL: PLC_DEBUG_COMPARE_VALUE(double);
-        default: return 2;
+        default: return PLC_DEBUG_COMPARE_UNSUPPORTED;
     }
 #undef PLC_DEBUG_COMPARE_VALUE
 }
@@ -264,20 +276,23 @@ static uint8_t condition_matches(const plc_debug_breakpoint_t *breakpoint)
 {
     uint8_t value[PLC_DEBUG_MAX_BREAKPOINT_VALUE_SIZE];
     uint16_t actual_size = 0U;
-    int comparison;
+    plc_debug_comparison_t comparison;
     if ((breakpoint->flags & PLC_DEBUG_BREAKPOINT_CONDITION) == 0U) return 1U;
     if (plc_debug_variable_read(breakpoint->condition_variable_id, breakpoint->condition_type, value,
                                 sizeof(value), &actual_size, 0) != PLC_DEBUG_RESULT_OK ||
         actual_size != breakpoint->condition_size) return 0U;
     comparison = compare_values(breakpoint->condition_type, value, breakpoint->condition_value);
+    if (comparison == PLC_DEBUG_COMPARE_UNSUPPORTED) return 0U;
+    if (comparison == PLC_DEBUG_COMPARE_UNORDERED)
+        return breakpoint->condition_operator == PLC_DEBUG_CONDITION_NOT_EQUAL;
     switch ((plc_debug_condition_t)breakpoint->condition_operator)
     {
-        case PLC_DEBUG_CONDITION_EQUAL: return comparison == 0;
-        case PLC_DEBUG_CONDITION_NOT_EQUAL: return comparison != 0 && comparison != 2;
-        case PLC_DEBUG_CONDITION_GREATER: return comparison > 0 && comparison != 2;
-        case PLC_DEBUG_CONDITION_GREATER_OR_EQUAL: return comparison >= 0 && comparison != 2;
-        case PLC_DEBUG_CONDITION_LESS: return comparison < 0;
-        case PLC_DEBUG_CONDITION_LESS_OR_EQUAL: return comparison <= 0;
+        case PLC_DEBUG_CONDITION_EQUAL: return comparison == PLC_DEBUG_COMPARE_EQUAL;
+        case PLC_DEBUG_CONDITION_NOT_EQUAL: return comparison != PLC_DEBUG_COMPARE_EQUAL;
+        case PLC_DEBUG_CONDITION_GREATER: return comparison == PLC_DEBUG_COMPARE_GREATER;
+        case PLC_DEBUG_CONDITION_GREATER_OR_EQUAL: return comparison != PLC_DEBUG_COMPARE_LESS;
+        case PLC_DEBUG_CONDITION_LESS: return comparison == PLC_DEBUG_COMPARE_LESS;
+        case PLC_DEBUG_CONDITION_LESS_OR_EQUAL: return comparison != PLC_DEBUG_COMPARE_GREATER;
         default: return 0U;
     }
 }

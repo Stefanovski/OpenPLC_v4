@@ -77,6 +77,12 @@ int main(void) {
     plc_tasks_host_t host = {99, sizeof(host), task};
     assert(plc_tasks_interface.bind(&host) < 0);
     host.version = PLC_TASKS_VERSION;
+    host.size--;
+    assert(plc_tasks_interface.bind(&host) < 0);
+    host.size++;
+    host.current_task = 0;
+    assert(plc_tasks_interface.bind(&host) < 0);
+    host.current_task = task;
     assert(plc_tasks_interface.bind(&host) == 0);
     scan(0, 0); scan(1, 0); scan(2, 0);
     for (unsigned t = 10; t <= 50; t += 10) scan(0, t);
@@ -92,6 +98,17 @@ int main(void) {
     current = 0; assert(__CURRENT_TIME.tv_nsec == 50000000);
     current = 2; assert(__CURRENT_TIME.tv_nsec == 100000000);
     current = 1; assert(__CURRENT_TIME.tv_nsec == 50000000);
+    unsigned long observed_tick = __tick;
+    scan(3, 123); scan(UINT32_MAX, 123);
+    assert(__GET_VAR(RES0__INSTANCE0.COUNTER) == 6);
+    assert(__tick == observed_tick);
+    scan(1, 1999);
+    assert(__CURRENT_TIME.tv_sec == 1 && __CURRENT_TIME.tv_nsec == 999000000);
+    assert(__tick == observed_tick); /* Only task 0 owns the legacy tick. */
+    scan(1, UINT64_C(0x100000000));
+    assert(__CURRENT_TIME.tv_sec == 4294967 && __CURRENT_TIME.tv_nsec == 296000000);
+    current = UINT32_MAX;
+    assert(__CURRENT_TIME.tv_sec == 0 && __CURRENT_TIME.tv_nsec == 50000000);
     ready = 0; scan(0, 60);
     assert(__GET_VAR(RES0__INSTANCE0.COUNTER) == 6);
     ready = 1; plc_tasks_interface.bind(0); scan(0, 70);

@@ -190,6 +190,10 @@ export class ModbusTcpClient {
       }
 
       let settled = false
+      let response = Buffer.alloc(0)
+      // The private debug functions can exceed the standard 260-byte ADU.
+      // Retain the full 16-bit MBAP length range, but bound accumulation.
+      const maxFrameLength = 6 + 0xffff
       const cleanup = () => {
         clearTimeout(timeoutHandle)
         socket.removeListener('data', onData)
@@ -209,9 +213,47 @@ export class ModbusTcpClient {
 
       const onData = (data: Buffer) => {
         if (settled) return
+        if (response.length + data.length > maxFrameLength) {
+          fail(new Error('Invalid Modbus response length'))
+          return
+        }
+        response = Buffer.concat([response, data] as unknown as Uint8Array[])
+        // TCP chunks need not align with the MBAP header or the response body.
+        if (response.length < 6) return
+        if (response.readUInt16BE(0) !== request.readUInt16BE(0)) {
+          fail(new Error('Transaction ID mismatch'))
+          return
+        }
+        if (response.readUInt16BE(2) !== 0) {
+          fail(new Error('Modbus protocol ID mismatch'))
+          return
+        }
+        const frameLength = 6 + response.readUInt16BE(4)
+        // MBAP length includes the unit ID and at least the function code.
+        // Only one request is outstanding: trailing bytes are not a reply
+        // to another request and must not be passed to a payload decoder.
+        if (frameLength < 8 || response.length > frameLength) {
+          fail(new Error('Invalid Modbus response length'))
+          return
+        }
+        if (response.length >= 7 && response[6] !== request[6]) {
+          fail(new Error('Modbus unit ID mismatch'))
+          return
+        }
+        if (response.length < frameLength) return
+        if (response[7] === (request[7] | 0x80)) {
+          fail(
+            new Error(response.length === 9 ? `Modbus exception ${response[8]}` : 'Invalid Modbus exception response'),
+          )
+          return
+        }
+        if (response[7] !== request[7]) {
+          fail(new Error('Function code mismatch'))
+          return
+        }
         settled = true
         cleanup()
-        resolve(data)
+        resolve(response)
       }
 
       const onError = (error: Error) => {
@@ -222,7 +264,7 @@ export class ModbusTcpClient {
         fail(new Error('Connection closed'))
       }
 
-      socket.once('data', onData)
+      socket.on('data', onData)
       socket.once('error', onError)
       socket.once('close', onClose)
       try {

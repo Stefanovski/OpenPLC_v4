@@ -40,6 +40,86 @@ test('reads the program identity rather than the different payload checksum', ()
   expect(() => getEurosonicProgramMd5(Buffer.alloc(10))).toThrow('header')
 })
 
+test('rejects non-ASCII bytes that would alias hexadecimal characters when bit 7 is discarded', () => {
+  const binary = Buffer.alloc(1056)
+  binary.writeUInt32LE(0xcafebabe, 8)
+  binary.writeUInt32LE(32, 12)
+  binary.write(expected, 65, 'ascii')
+  // The firmware contract is 32 ASCII hex bytes, not a lossy seven-bit decoding.
+  // 0xe1 is not ASCII 'a'; accepting it hides a corrupt header before upload.
+  binary[65] = 0xe1
+  expect(() => getEurosonicProgramMd5(binary)).toThrow('program MD5')
+})
+
+test.each([0x00, 0x20, 0x2f, 0x3a, 0x67, 0x7f])('rejects non-hex program-ID byte 0x%s', (byte) => {
+  const binary = Buffer.alloc(1056)
+  binary.writeUInt32LE(0xcafebabe, 8)
+  binary.writeUInt32LE(32, 12)
+  binary.write(expected, 65, 'ascii')
+  binary[96] = byte
+  expect(() => getEurosonicProgramMd5(binary)).toThrow('program MD5')
+})
+
+const identityBinary = (identity: string, payloadSize = 32, debug = 0) => {
+  const binary = Buffer.alloc(1024 + payloadSize)
+  binary.writeUInt32LE(0xcafebabe, 8)
+  binary.writeUInt32LE(payloadSize, 12)
+  binary[64] = debug
+  binary.write(identity, 65, 'ascii')
+  return binary
+}
+
+test.each(Array.from({ length: 32 }, (_, index) => index))(
+  'checks all 256 byte values at program-ID position %i without lossy decoding',
+  (position) => {
+    const binary = identityBinary(expected)
+    // Independent allowlist oracle: exactly ASCII hexadecimal characters.
+    const allowed = Buffer.from('0123456789ABCDEFabcdef', 'ascii')
+    for (let byte = 0; byte <= 255; byte++) {
+      binary[65 + position] = byte
+      if (allowed.includes(byte)) {
+        const identity =
+          expected.slice(0, position) + String.fromCharCode(byte).toLowerCase() + expected.slice(position + 1)
+        expect(getEurosonicProgramMd5(binary)).toBe(identity)
+      } else {
+        expect(() => getEurosonicProgramMd5(binary)).toThrow('PLC binary has no valid program MD5.')
+      }
+      expect(binary[65 + position]).toBe(byte)
+    }
+  },
+)
+
+test.each([
+  '0123456789abcdef0123456789abcdef',
+  '0123456789ABCDEF0123456789ABCDEF',
+  '0123456789aBcDeF0123456789AbCdEf',
+  '0'.repeat(32),
+  'f'.repeat(32),
+])('preserves valid hexadecimal identity %s for normal and debug images', (identity) => {
+  for (const debug of [0, 1]) {
+    for (const payloadSize of [0, 32, 256 * 1024 - 1024]) {
+      const binary = identityBinary(identity, payloadSize, debug)
+      // Bytes outside the fixed identity field are not part of this check.
+      binary.fill(0xff, 48, 64)
+      binary[97] = 0xe1
+      const original = Buffer.from(binary)
+      expect(getEurosonicProgramMd5(binary)).toBe(identity.toLowerCase())
+      expect(binary).toEqual(original)
+    }
+  }
+})
+
+test('rejects malformed image headers before accepting an otherwise valid identity', () => {
+  const binary = identityBinary(expected)
+  expect(() => getEurosonicProgramMd5(binary.subarray(0, 97))).toThrow('header')
+  expect(() => getEurosonicProgramMd5(binary.subarray(0, binary.length - 1))).toThrow('does not match')
+  binary.writeUInt32LE(0, 8)
+  expect(() => getEurosonicProgramMd5(binary)).toThrow('magic')
+  binary.writeUInt32LE(0xcafebabe, 8)
+  binary.writeUInt32LE(0xffffffff, 12)
+  expect(() => getEurosonicProgramMd5(binary)).toThrow('payload limit')
+})
+
 test('waits for the new identity and closes every connection', async () => {
   getMd5Hash.mockResolvedValueOnce(other).mockResolvedValueOnce(expected.toUpperCase())
   const result = verifyEurosonicActivation('test-host', expected)

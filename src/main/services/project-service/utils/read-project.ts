@@ -14,6 +14,7 @@ import {
   parseTextualPouFromString,
 } from '@root/utils/PLC/pou-text-parser'
 import { serializePouToText } from '@root/utils/PLC/pou-text-serializer'
+import { randomUUID } from 'crypto'
 import { promises, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { basename, dirname, extname, join, sep } from 'path'
 import { ZodTypeAny } from 'zod'
@@ -324,7 +325,7 @@ function readAndParsePouFile(filePath: string, fileName: string): PLCPou {
   const fileContent = readFileSync(filePath, 'utf-8')
 
   if (fileExtension === '.json') {
-    const parsedJson = JSON.parse(fileContent)
+    const parsedJson: unknown = JSON.parse(fileContent)
     const result = PLCPouSchema.safeParse(parsedJson)
     if (!result.success) {
       throw new Error(`Failed to parse JSON POU file ${fileName}: ${result.error.message}`)
@@ -372,6 +373,7 @@ function readDirectoryRecursive(
   baseFileName: string,
   projectFiles: Record<string, unknown>,
   pouNameMap: Map<string, { key: string; isTextBased: boolean }>,
+  discoveredPouNames: Set<string>,
 ) {
   const entries = readdirSync(baseDir, { withFileTypes: true })
 
@@ -387,6 +389,7 @@ function readDirectoryRecursive(
       }
 
       const pouName = basename(entry.name, fileExtension)
+      discoveredPouNames.add(pouName.toLowerCase())
       const isTextBased = fileExtension !== '.json'
       const existingEntry = pouNameMap.get(pouName)
 
@@ -427,7 +430,7 @@ function readDirectoryRecursive(
         }
       }
     } else if (entry.isDirectory()) {
-      readDirectoryRecursive(entryPath, entryKey, projectFiles, pouNameMap)
+      readDirectoryRecursive(entryPath, entryKey, projectFiles, pouNameMap, discoveredPouNames)
     }
   }
 }
@@ -479,47 +482,73 @@ export async function readProjectFiles(basePath: string): Promise<IProjectServic
    * Use a map to track POUs by name and prefer text-based files over JSON.
    */
   const pouNameMap = new Map<string, { key: string; isTextBased: boolean }>()
+  const discoveredPouNames = new Set<string>()
   for (const pouDirectory of projectPouDirectories) {
     const pouDirPath = join(basePath, pouDirectory)
     if (fileOrDirectoryExists(pouDirPath)) {
-      readDirectoryRecursive(pouDirPath, pouDirectory, pouFiles, pouNameMap)
+      readDirectoryRecursive(pouDirPath, pouDirectory, pouFiles, pouNameMap, discoveredPouNames)
     }
   }
 
   if (projectFiles['project.json']) {
     const project = projectFiles['project.json'] as PLCProject
     if (project.data.pous && project.data.pous.length > 0) {
-      const migrationResults = await Promise.allSettled(
-        project.data.pous.map(async (pou) => {
+      try {
+        // External files are authoritative after migration has started. This
+        // also covers nested folders, changed languages and legacy JSON POUs.
+        const externalNames = new Set([...pouNameMap.keys()].map((name) => name.toLowerCase()))
+        for (const pou of project.data.pous) {
+          const name = pou.data.name.toLowerCase()
+          if (externalNames.has(name)) continue
+          if (discoveredPouNames.has(name))
+            throw new Error(`Cannot migrate ${pou.data.name}: external POU could not be read`)
           const pouType = pou.type.toLowerCase() + 's'
           const language = pou.data.body.language
           const extension = getExtensionFromLanguage(language)
           const pouFilePath = join(basePath, 'pous', pouType, `${pou.data.name}${extension}`)
-
+          const key = join('pous', pouType, `${pou.data.name}${extension}`)
+          await promises.mkdir(dirname(pouFilePath), { recursive: true })
+          const textContent = serializePouToText(pou)
+          let handle: Awaited<ReturnType<typeof promises.open>> | undefined
           try {
-            if (!fileOrDirectoryExists(pouFilePath)) {
-              await promises.mkdir(dirname(pouFilePath), { recursive: true })
-              const textContent = serializePouToText(pou)
-              await promises.writeFile(pouFilePath, textContent, 'utf-8')
+            // Never replace a file that appeared after directory enumeration.
+            handle = await promises.open(pouFilePath, 'wx')
+            await handle.writeFile(textContent, 'utf8')
+            await handle.close()
+            handle = undefined
+            pouFiles[key] = pou
+          } catch (error) {
+            if (handle) {
+              await handle.close().catch(() => undefined)
+              // Only this migration's exclusively-created incomplete file.
+              await promises.unlink(pouFilePath).catch(() => undefined)
             }
-            pouFiles[join('pous', pouType, `${pou.data.name}${extension}`)] = pou
-            return { success: true, pouName: pou.data.name }
-          } catch (error: unknown) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-            return { success: false, pouName: pou.data.name, error: errorMessage }
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+            // Existing but unreadable/invalid files must not be replaced with
+            // stale embedded code or silently dropped from project.json.
+            pouFiles[key] = readAndParsePouFile(pouFilePath, key)
           }
-        }),
-      )
-
-      const successfulMigrations = migrationResults.filter((r) => r.status === 'fulfilled' && r.value.success)
-
-      if (successfulMigrations.length === project.data.pous.length) {
-        try {
-          project.data.pous = []
-          await promises.writeFile(join(basePath, 'project.json'), JSON.stringify(project, null, 2), 'utf-8')
-        } catch {
-          // Intentionally continue if clearing POUs array fails to allow partial migration
+          externalNames.add(name)
         }
+        // Publish metadata last and by rename: an interrupted/failed cleanup
+        // must leave the original embedded POUs readable for a later retry.
+        const nextProject = { ...project, data: { ...project.data, pous: [] } }
+        const temporaryPath = join(basePath, `.project-migration-${randomUUID()}.tmp`)
+        try {
+          await promises.writeFile(temporaryPath, JSON.stringify(nextProject, null, 2), {
+            encoding: 'utf8',
+            flag: 'wx',
+          })
+          await promises.rename(temporaryPath, join(basePath, 'project.json'))
+        } catch {
+          // Keep opening possible on read-only projects. All POUs above are
+          // available externally; a later open can safely retry cleanup.
+        } finally {
+          await promises.unlink(temporaryPath).catch(() => undefined)
+        }
+        project.data.pous = []
+      } catch (error) {
+        return { success: false, error: { title: 'POU migration failed', description: String(error), error } }
       }
     }
   }

@@ -13,6 +13,24 @@ const createBinary = (payloadSize: number, fileSize = EUROSONIC_PLC_HEADER_SIZE_
 }
 
 describe('Eurosonic PLC binary validation', () => {
+  it('rejects every truncated header length without an out-of-bounds buffer read', () => {
+    for (let size = 0; size < EUROSONIC_PLC_HEADER_SIZE_BYTES; size++) {
+      expect(validateEurosonicPlcBinary(Buffer.alloc(size))).toMatchObject({ valid: false, fileSize: size })
+    }
+  })
+
+  it('rejects a truncated payload as well as trailing bytes', () => {
+    const result = validateEurosonicPlcBinary(createBinary(32, EUROSONIC_PLC_HEADER_SIZE_BYTES + 31))
+    expect(result.valid).toBe(false)
+    if (!result.valid) expect(result.reason).toContain('does not match')
+  })
+
+  it('does not wrap an unsigned maximum payload length into the accepted flash range', () => {
+    const binary = createBinary(32)
+    binary.writeUInt32LE(0xffffffff, 12)
+    expect(validateEurosonicPlcBinary(binary).valid).toBe(false)
+  })
+
   it('accepts a binary that exactly fills the 256 KiB PLC flash area', () => {
     expect(validateEurosonicPlcBinary(createBinary(EUROSONIC_PLC_MAX_PAYLOAD_SIZE_BYTES))).toEqual({
       valid: true,

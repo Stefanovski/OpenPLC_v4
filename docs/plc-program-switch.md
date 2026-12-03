@@ -37,6 +37,23 @@ HTTP/transport failures. Hardware replacement safety requires the matching M7
 correction; an editor update cannot repair a task manager already overwritten
 by an undersized stack.
 
+## Program-ID byte validation (2026-12-03)
+
+The editor validates each of the 32 original bytes at offsets 65..96 as ASCII
+`0-9`, `A-F` or `a-f` before decoding. Node's ASCII decoding clears bit 7, so
+decoding first could incorrectly accept a corrupt byte such as `0xe1` as `a`.
+Mixed-case IDs remain supported and are normalized only for comparison; the
+binary itself is unchanged. Invalid IDs are rejected before STOP or TFTP.
+The image format, ID generation, payload checksum and M7 ABI are unchanged.
+
+Validation: 139 tests passed across activation, binary validation, uploader and
+both Modbus suites. The byte-validation tests cover all 256 values at every
+one of the 32 positions (8,192 combinations), normal/debug flags, mixed case,
+image-size boundaries and malformed headers. Mocked upload tests verify that
+invalid IDs cause no device operations and valid image bytes transfer unchanged.
+Five existing demo/test-project images were also accepted in a read-only check.
+The production main-process build and ESLint passed. No hardware upload was run.
+
 ## Validation
 
 - 29 Jest tests: activation, binary limits, Modbus client and actual uploader

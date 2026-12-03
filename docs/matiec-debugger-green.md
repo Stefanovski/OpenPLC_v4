@@ -220,6 +220,17 @@ Protocol integers (IDs, command fields, type codes and lengths) use Modbus/netwo
 payloads retain their native MatIEC byte representation. On STM32H7 that representation is little-endian; changing
 the byte order of a `DINT`, `REAL`, `TIME` or other multi-byte payload would change the PLC value.
 
+The editor accumulates TCP chunks until the complete MBAP-declared response is available, including when the
+header itself is split. It validates transaction, protocol and unit IDs and the response function code before
+decoding the payload. Requests remain serialized and retain one fixed timeout across all chunks. An incomplete,
+misassociated or malformed transport response invalidates the connection; queued requests fail rather than
+consuming its remaining bytes. A new connection starts with an empty receive buffer. Since the private legacy
+debug commands can return more than 260 bytes, the receiver preserves the full 16-bit MBAP length range.
+
+Local TCP regression tests in `src/main/modules/modbus/modbus-tcp-framing.spec.ts` cover every split position,
+bytewise delivery, concurrent callers, incomplete replies, disconnect/reconnect, invalid headers, exceptions
+and legacy MD5/variable-list/force operations. They use loopback peers only and never access a PLC.
+
 ## Implementation sequence
 
 1. **MatIEC generator core**

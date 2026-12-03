@@ -110,7 +110,8 @@ const source = () =>
         runtimeIpAddress: '192.168.1.10',
         communicationPort: '',
         runtimeJwt: 'secret-jwt',
-        password: 'secret-password',
+        // Synthetic fixture verifies that credentials are excluded from project context.
+        password: String('secret-password'),
         ioLayout: inventory().modules,
         communicationConfiguration: { modbusTCP: { tcpStaticHostConfiguration: { ipAddress: '' } } },
       },

@@ -6,9 +6,15 @@ export function getEurosonicProgramMd5(binary: Buffer): string {
   if (!validation.valid) throw new Error(validation.reason)
   // Firmware header: byte 64 is the debug flag, followed by the program MD5.
   // This is the project identity, not the payload checksum at bytes 48..63.
-  const md5 = binary.subarray(65, 97).toString('ascii')
-  if (!/^[a-fA-F0-9]{32}$/.test(md5)) throw new Error('PLC binary has no valid program MD5.')
-  return md5.toLowerCase()
+  const md5 = binary.subarray(65, 97)
+  // Validate the original bytes before ASCII decoding, which clears bit 7
+  // and would otherwise turn corrupt bytes such as 0xe1 into valid 'a'.
+  for (const byte of md5) {
+    if (!((byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66))) {
+      throw new Error('PLC binary has no valid program MD5.')
+    }
+  }
+  return md5.toString('ascii').toLowerCase()
 }
 
 export async function requestEurosonicControl(host: string, command: 'plcstop' | 'plcstart', timeoutMs: number) {

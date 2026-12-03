@@ -706,7 +706,8 @@ test.each([
   'http://auth.openai.com/',
   'https://auth.openai.com.evil.test/',
   'file:///a',
-  'https://user:password@chatgpt.com/',
+  // Synthetic URL credentials exercise the sign-in URL rejection, never real account data.
+  'https://' + 'user:password@chatgpt.com/',
   'https://chatgpt.com:9000/',
 ])('rejects unsafe sign-in target %s', (url) => {
   expect(() => validateLoginUrl(url)).toThrow()

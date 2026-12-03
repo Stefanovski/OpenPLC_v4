@@ -58,7 +58,9 @@ def build(root, args, blocks, debug=False, translate=True, bridge=True):
             continue
         obj = out / (source.name + ".o")
         exe = compiler / ("arm-none-eabi-g++.exe" if source.suffix == ".cpp" else "arm-none-eabi-gcc.exe")
-        run([exe, "-mcpu=cortex-m7", "-mthumb", "-ffunction-sections", "-fdata-sections", "-O0", "-g",
+        # Match CMakeLists.txt: IEC errors use the PLC diagnostic counter rather
+        # than desktop stderr/syscalls, which do not exist on this runtime.
+        run([exe, "-mcpu=cortex-m7", "-mthumb", "-ffunction-sections", "-fdata-sections", "-O0", "-g", "-DEUROSONIC_PLC=1",
              *( ["-DPLC_DEBUG_ENABLED=1"] if debug else [] ), *include_args, "-c", source, "-o", obj], root)
         objects.append(obj)
     if blocks:

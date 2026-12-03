@@ -134,6 +134,45 @@ order. Typed values remain native little-endian.
 
 ## Automated evidence
 
+### NaN comparison regression (2026-12-03)
+
+Conditional breakpoints compare `REAL` and `LREAL` using native floating-point
+semantics. If either operand is NaN, only `NOT_EQUAL` matches; `EQUAL`, `LESS`,
+`LESS_OR_EQUAL`, `GREATER` and `GREATER_OR_EQUAL` do not match, including NaN
+compared with itself. Unsupported types and failed or incomplete variable reads
+never match. Break-on-change retains its existing bytewise comparison behavior.
+
+The previous three-way comparator incorrectly treated unordered operands as
+equal: the original native regression reproduced 32 failed comparisons.
+`runtime/tests/test_debug_comparisons_native.py` now executes, at both `-O0`
+and `-O2`, 3,888 floating-point comparisons, 2,100 integer comparisons and
+48 invalid-type/read guards through the actual runtime breakpoint callback.
+Its independent oracle uses the six direct typed C comparison operators.
+Coverage includes NaN on either/both sides, negative NaN and a different NaN
+payload, positive/negative infinity, signed zero, normal/subnormal limits,
+adjacent representable values and signed/unsigned 64-bit precision boundaries.
+All 12,072 checks passed. The existing GREEN/YELLOW C runtime contracts also
+passed (stepping, call stack, instance filtering, hit count and break-on-change).
+
+Offline MatIEC/ARM builds of a small ST fixture passed in normal and statement
+debug modes. The normal binary was byte-identical with the old and corrected
+debug runtime source. Separate ARM compilation of the corrected runtime passed
+with `-Wall -Wextra -Werror` at `-O0` and `-O2`; the full links still emit the
+existing RWX LOAD-segment warning. No hardware was accessed for these tests.
+
+The fix is part of the debug runtime linked into newly built PLC programs.
+Existing debug PLC binaries need rebuilding and downloading to receive it;
+this change does not require an M7 firmware update or modify the debug protocol.
+
+Run the host checks from the repository root (requires the local GCC toolchain):
+
+```powershell
+py resources/sources/eurosonic/runtime/tests/test_debug_comparisons_native.py -v
+py resources/sources/eurosonic/runtime/tests/run_debug_contract.py
+```
+
+### Existing integration evidence
+
 - MatIEC GREEN regression still proves deterministic debug output and hook-free production output.
 - MatIEC YELLOW integration compiles `MAIN` with two `FB_PUMP` instances, an array and a structure; it verifies
   pointer-aware ENTER/LEAVE hooks, POU metadata and flattened variable records.
