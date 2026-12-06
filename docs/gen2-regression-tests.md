@@ -115,6 +115,22 @@ pure IEC, C++ and invalid-source controls. This proves generation, compilation a
 not an on-device execution or firmware release. Historical TestLab run results
 remain unchanged; updated catalog definitions retain their existing IDs.
 
+## Retest journal path regression (2026-12-06)
+
+A subsequent TestLab retest used the corrected generators and libm dependency,
+but failed earlier in CMake's C++ compiler probe. The long per-attempt journal
+path plus the fixture directory made nested TryCompile object names exceed the
+Windows path limits of the ARM tools. The fixture builder now uses a short
+`g2-` directory with a random 12-hex suffix. Directory creation remains exclusive;
+existing attempts and their artifacts are never reused or overwritten.
+
+`python tests/test_arm_fixture_long_path.py` builds the complete combined fixture
+under a 128-character TEMP root, longer than the observed 112-character retest
+TEMP root. It failed before the path correction and passed afterwards, checking
+ELF/BIN, sections and the absence of unresolved symbols. This is an offline
+regression, not an update to an already completed TestLab attempt. The adapter
+continues to retain and hash the generated files inside its existing journal.
+
 ## Verified local run (2026-12-03)
 
 Windows x64, Node 22.21.1; base commit

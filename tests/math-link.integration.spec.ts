@@ -124,8 +124,7 @@ async function checkLinkedMath(build: string) {
         { env: { ...process.env, TEMP: temp, TMP: temp }, timeout: 150000, maxBuffer: 8 * 1024 * 1024 },
       )
       expect(stdout).toContain('Fixture retained:')
-      const stages = await readdir(temp)
-      const stage = join(temp, stages.find((name) => name.startsWith('gen2-plc-fixture-'))!)
+      const stage = stdout.match(/Fixture retained: (.+)/)![1].trim()
       await checkLinkedMath(join(stage, 'build'))
     },
     180000,

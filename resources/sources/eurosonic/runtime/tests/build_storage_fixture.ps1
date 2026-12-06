@@ -2,7 +2,9 @@ param([string]$Cmake = 'C:/sysgcc/cmake/bin/cmake.exe', [ValidateRange(1,3)][int
 $ErrorActionPreference = 'Stop'
 $runtimeRoot = (Resolve-Path "$PSScriptRoot/../..").Path
 $repo = (Resolve-Path "$runtimeRoot/../../..").Path
-$stage = Join-Path $env:TEMP ('gen2-plc-fixture-' + [guid]::NewGuid().ToString('N'))
+# Retest journals already have long absolute paths. Leave room for CMake's
+# nested TryCompile object names (ARM binutils still impose Windows path limits).
+$stage = Join-Path $env:TEMP ('g2-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 New-Item -ItemType Directory -Path $stage | Out-Null
 foreach ($file in @('CMakeLists.txt','toolchain.cmake','openplc.lds','precompile.py','generate_storage.py','generate_tasks.py','check_cpp_objects.py')) {
     Copy-Item (Join-Path $runtimeRoot $file) $stage
