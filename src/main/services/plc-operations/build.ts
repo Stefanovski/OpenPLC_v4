@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm } from 'fs/promises'
-import { join } from 'path'
+import { join, resolve } from 'path'
 
 import { plcBuildRequestSchema, PlcBuildResult } from '../../../types/plc-operations/build'
 import { addCppLocalVariables } from '../../../utils/cpp/addCppLocalVariables'
@@ -59,7 +59,20 @@ export class PlcBuildService {
           p.data.body.value = wrapUnsupportedComments(p.data.body.value)
       }
       await mkdir(this.root, { recursive: true })
-      directory = await mkdtemp(join(this.root, 'build-'))
+      let workspaceRoot = this.root
+      // ARM binutils still limit full object paths on Windows. The editor and
+      // CMake TryCompile add roughly 150 characters below this root. TestLab's
+      // per-attempt TEMP can already be too deep, so do not use os.tmpdir() as
+      // the fallback. Keep the workspace private to the current Windows user.
+      if (process.platform === 'win32' && resolve(workspaceRoot).length > 96) {
+        const local = process.env.LOCALAPPDATA
+        if (!local) throw new Error('A short Windows build directory requires LOCALAPPDATA.')
+        workspaceRoot = join(local, 'Temp', 'OpenPLC', 'build')
+        if (resolve(workspaceRoot).length > 96)
+          throw new Error('The Windows PLC build directory is too long. A shorter local profile path is required.')
+        await mkdir(workspaceRoot, { recursive: true })
+      }
+      directory = await mkdtemp(join(workspaceRoot, 'build-'))
       // The normal compiler is reused, but its upload path is unreachable with compileOnly=true.
       await this.compiler.compileProgram(
         [directory, request.board, null, true, { ...data, originalCppPous: originals } as typeof data, null, null],
@@ -101,7 +114,7 @@ export class PlcBuildService {
         }
         diagnostics = diagnostics.split(directory).join('<temporary-build>')
         diagnostics = diagnostics.split(directory.replace(/\\/g, '/')).join('<temporary-build>')
-        // Only the directory returned by mkdtemp under our dedicated root is removed.
+        // Only our uniquely created workspace is removed, never either parent root.
         await rm(directory, { recursive: true, force: true }).catch(() => append('Temporary build cleanup failed.'))
       }
       this.busy = false

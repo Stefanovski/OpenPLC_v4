@@ -131,6 +131,28 @@ ELF/BIN, sections and the absence of unresolved symbols. This is an offline
 regression, not an update to an already completed TestLab attempt. The adapter
 continues to retain and hash the generated files inside its existing journal.
 
+## Editor workspace path regression (2026-12-06)
+
+The editor build service adds more directories than the direct ST fixture.
+It now falls back to `%LOCALAPPDATA%/Temp/OpenPLC/build` when its requested
+Windows workspace root exceeds 96 characters, reserving room for generated
+sources and CMake compiler probes. It does not derive this fallback from TEMP,
+because TestLab deliberately sets TEMP to the long per-attempt journal.
+Each build still gets an exclusive `mkdtemp` directory. Only that directory is
+removed afterwards; the requested parent and existing user files remain intact.
+An unavailable or excessively long fallback produces a configuration error.
+
+```powershell
+npx jest --runInBand --ci --no-coverage --runTestsByPath tests/editor-build-long-path.integration.spec.ts src/main/modules/compiler/eurosonic-build.integration.spec.ts
+```
+
+The regression supplies a 150-character requested root and exercises real
+IEC/GVL and C++/GVL ARM builds plus an intentionally invalid ST program. It
+checks binary validation, source-error excerpts, unmodified inputs and a
+sentinel file, cleanup of both workspaces, released build lock and no upload.
+The existing suite covers the normal workspace with the same three scenarios.
+The long-path IEC reproduction failed at CMake before the correction.
+
 ## Verified local run (2026-12-03)
 
 Windows x64, Node 22.21.1; base commit
