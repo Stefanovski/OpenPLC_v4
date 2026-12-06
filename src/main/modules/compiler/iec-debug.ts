@@ -225,7 +225,7 @@ export const parseIecDebugVariables = (variablesCsv: string, debugSource?: strin
     if (!line || line.startsWith('//')) continue
     const fields = line.split(';')
     const variableClass = fields[1]?.trim().toUpperCase()
-    if (!['VAR', 'IN', 'OUT'].includes(variableClass)) continue
+    if (!['VAR', 'VAR_RAW', 'IN', 'OUT'].includes(variableClass)) continue
 
     const name = fields[2]?.trim()
     const type = fields[5]?.trim().toUpperCase()
@@ -684,6 +684,9 @@ static uint8_t plc_debug_legacy_is_forced(size_t index)
 {
     void *ptr;
     if (index >= VAR_COUNT) return 0;
+#if defined(PLC_DEBUG_RAW_VARIABLES)
+    if (!is_var_forceable(index)) return 0;
+#endif
     ptr = debug_vars[index].ptr;
     switch (debug_vars[index].type)
     {
@@ -744,6 +747,9 @@ plc_debug_result_t plc_debug_variable_force(uint32_t id, uint16_t expected_type,
         return PLC_DEBUG_RESULT_TYPE_MISMATCH;
     if (get_var_size(descriptor->legacy_index) != size) return PLC_DEBUG_RESULT_SIZE_MISMATCH;
     if (value == 0) return PLC_DEBUG_RESULT_INVALID_ARGUMENT;
+#if defined(PLC_DEBUG_RAW_VARIABLES)
+    if (!is_var_forceable(descriptor->legacy_index)) return PLC_DEBUG_RESULT_UNSUPPORTED;
+#endif
     force_var(descriptor->legacy_index, true, (void *)value);
     return PLC_DEBUG_RESULT_OK;
 }
@@ -752,6 +758,9 @@ plc_debug_result_t plc_debug_variable_unforce(uint32_t id)
 {
     const plc_debug_variable_descriptor_t *descriptor = plc_debug_find_variable(id);
     if (descriptor == 0) return PLC_DEBUG_RESULT_NOT_FOUND;
+#if defined(PLC_DEBUG_RAW_VARIABLES)
+    if (!is_var_forceable(descriptor->legacy_index)) return PLC_DEBUG_RESULT_UNSUPPORTED;
+#endif
     force_var(descriptor->legacy_index, false, 0);
     return PLC_DEBUG_RESULT_OK;
 }

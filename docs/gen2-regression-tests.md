@@ -4,6 +4,117 @@ Run commands from the OpenPLC repository root. Tests use disposable projects;
 they do not open customer projects or download PLC programs. Build output and
 evidence belong in temporary directories, not in Git.
 
+## Compound-array build regression (2026-12-06)
+
+`tests/compound-arrays.integration.spec.ts` exercises the real editor datatype
+parser, `PlcBuildService`, XML/ST/C generation and ARM link, without uploading.
+It also runs the direct ST fixture build. Both paths cover a one-element array
+of structures and negative array bounds; scalar arrays and single structures
+are editor controls. Direct ST additionally checks two sibling arrays, two
+fields per record, a retained standalone structure copy and the shape and paths
+of every exported CSV variable.
+
+```powershell
+npx jest --runInBand --ci --no-coverage --runTestsByPath tests/compound-arrays.integration.spec.ts src/main/modules/compiler/eurosonic-build.integration.spec.ts
+```
+
+On Windows x64, all six new integration checks and the three existing editor
+build checks passed (nine total, no skips). The previous compiler failed the
+two selected reproductions before its replacement. The source correction is
+in the separate Eurosonic MatIEC fork, based on `84ad0120e7feaa99bd24ad154b5c1f11c100e80d`:
+
+- `stage3/remove_forward_dependencies.{cc,hh}` orders datatypes together with
+  their POU dependencies; it no longer places an FB array before its element type.
+- `stage4/generate_c/generate_var_list.cc` emits a complete STRUCT descriptor
+  before descending into an array element's fields and restores the enclosing
+  variable state before the next sibling.
+- `tests/test_compound_arrays.py` adds seven compiler regressions, including
+  nested records, multidimensional negative bounds, sibling arrays, datatype
+  aliases and compilation without pre-parsing. All seven passed with native C
+  syntax checking. Existing GREEN and YELLOW debugger checks also passed.
+
+The bundled `resources/bin/win32/x64/iec2c.exe` was rebuilt with the existing
+static UCRT64 configuration. The build source copy was compared with the fork
+sources (ignoring CRLF/LF differences). Other platform binaries were not rebuilt.
+M7/M4 sources and TestLab run results were not changed.
+
+Source revisions for the bundled Windows x64 generators after these corrections:
+
+- MatIEC: `Stefanovski/matiec`, branch `codex/matiec-debugger-gelb`, commit
+  `4e0a84633369e693f807f908c876860bce1498b8`.
+- xml2st: `Stefanovski/xml2st`, branch `codex/eurosonic-graphical-source-map`, commit
+  `67ef5c4d0582f25429c8e6f2e1e717e3ccf2da6e`.
+- Bundled `iec2c.exe` SHA-256:
+  `2a1ba4b889339f1a6202e3d1a84fce33a1df9c0f89b1a822579bbf46b63acaa5`.
+- Bundled `xml2st.exe` SHA-256:
+  `39afd5100d4a2a1cc81c25ddb7dfff36d416fd07feaba03227d5b973d2ebff32`.
+
+## Native STRUCT debug/storage regression (2026-12-06)
+
+Native structure fields contain plain IEC values, not individual IEC wrappers.
+MatIEC now exports their C paths through the enclosing `.value`, marks leaves
+as `VAR_RAW`, and preserves logical IEC names separately. The xml2st debugger
+reads/writes those fields directly. RETAIN descriptors can therefore group the
+whole structure/array using its enclosing wrapper. MatIEC also initializes the
+RETAIN flag for local compound variables; previously retained structures and
+arrays could be omitted from storage despite their declaration.
+
+Individual native-field forcing has no backing flag and is explicitly
+unsupported by the typed adapter. Legacy force requests are safely ignored;
+adjacent fields must never be treated as flags. Ordinary wrapped scalar forcing
+continues to work. This does not add native-field force semantics to firmware.
+
+```powershell
+python tests/test_native_struct_debug.py
+npx jest --runInBand --ci --no-coverage --runTestsByPath tests/native-struct-adapter.spec.ts tests/compound-arrays.integration.spec.ts src/main/modules/compiler/iec-debug.spec.ts src/main/modules/compiler/eurosonic-build.integration.spec.ts
+```
+
+The three Python checks execute real generated C at both `-O0` and `-O2`:
+field addresses/read/write with neighbor guards, safe rejection of raw-field
+forcing, and whole-value RETAIN descriptors/save/restore in host memory.
+The typed-adapter test generates, compiles and executes the real adapter too.
+All 21 Jest checks in the four suites passed with no skips. Existing storage
+checks (7), native IEC semantics (6), MatIEC compound checks (7), xml2st checks
+(3), and MatIEC GREEN/YELLOW debugger checks also passed.
+
+Producer changes are in the separate MatIEC fork and xml2st Eurosonic fork
+(base `67183884fbe611292ed434a1254766649769ba67`); consumer adaptation is in
+`src/main/modules/compiler/iec-debug.ts`. Both bundled Windows x64 generators
+were rebuilt. Other platforms and physical FRAM persistence were not tested.
+
+At this intermediate stage, `iec_semantics_fixture.st` compiled all ARM objects,
+including debug/storage, and passed the stack guard (largest function: 1168
+bytes), but linking still failed at `undefined reference to fmod` in
+`iec_std_lib.h:413`. The following fix resolves that remaining build failure.
+
+## GEN2 math-library link regression (2026-12-06)
+
+`REAL_TO_INT` calls MatIEC's `__real_round`, which needs `fmod`. The shared GEN2
+`CMakeLists.txt` now links the target with `m` using `target_link_libraries`,
+placing the static library after the PLC objects. The compiler selects its
+Cortex-M7-compatible `thumb/v7e-m/nofp/libm.a`; no IEC rounding implementation or
+M7/M4 firmware source was changed.
+
+```powershell
+npx jest --runInBand --ci --no-coverage --runTestsByPath tests/math-link.integration.spec.ts tests/compound-arrays.integration.spec.ts src/main/modules/compiler/eurosonic-build.integration.spec.ts
+```
+
+The new regression builds a minimal `REAL_TO_INT` project through the editor
+build service and builds both `real_to_int_fixture.st` and the complete
+`iec_semantics_fixture.st` through the direct ST pipeline, each with statement
+debugging disabled and enabled. It inspects actual ARM ELF/BIN outputs, requires
+a defined `fmod` symbol from libm, and rejects unresolved ELF symbols. The
+editor path also validates the PLC binary and verifies input preservation and
+absence of uploads. Missing toolchains cause skips, which are not acceptance.
+
+Before the fix, the minimal direct build and the new editor regression both
+failed at `fmod`. After the fix, the full combined fixture produces ELF/BIN and
+passes the stack guard. All 14 checks in the three listed suites passed without
+skips, including the five new math-link variants and existing compound-array,
+pure IEC, C++ and invalid-source controls. This proves generation, compilation and linking; it is
+not an on-device execution or firmware release. Historical TestLab run results
+remain unchanged; updated catalog definitions retain their existing IDs.
+
 ## Verified local run (2026-12-03)
 
 Windows x64, Node 22.21.1; base commit

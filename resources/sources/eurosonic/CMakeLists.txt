@@ -54,8 +54,9 @@ add_custom_command(TARGET OpenPLC PRE_LINK
     VERBATIM
 )
 
-# Add libraries if necessary
-#target_link_libraries(OpenPLC PRIVATE <external_library>)
+# IEC numeric conversions (for example REAL_TO_INT) and math functions use libm.
+# Keep it as a target library so static symbols resolve after the PLC objects.
+target_link_libraries(OpenPLC PRIVATE m)
 
 # Use the custom toolchain
 set(CMAKE_TOOLCHAIN_FILE ${CMAKE_SOURCE_DIR}/toolchain.cmake)
