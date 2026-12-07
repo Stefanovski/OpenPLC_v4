@@ -15,6 +15,7 @@ jest.mock('electron', () => ({
 }))
 
 const directory = process.env.GEN2_OVERRUN_PREPARE_DIR
+const legacy = process.env.GEN2_OVERRUN_VARIANT === 'legacy'
 const scalar = (name: string, value: 'udint' | 'dint'): PLCVariable => ({
   name,
   class: 'local',
@@ -74,8 +75,13 @@ END_IF;`,
   async () => {
     const project = checkedFixturePath(directory, process.env.GEN2_TEST_ROOT)
     await mkdir(project, { recursive: false })
-    const data = fixture(),
-      original = structuredClone(data),
+    const data = fixture()
+    if (legacy) {
+      data.pous = data.pous.slice(0, 1)
+      data.configuration.resource.tasks = data.configuration.resource.tasks.slice(0, 1)
+      data.configuration.resource.instances = data.configuration.resource.instances.slice(0, 1)
+    }
+    const original = structuredClone(data),
       board = 'Eurosonic_Gen2_8KW'
     await writeFile(join(project, 'project-data.json'), JSON.stringify(data, null, 2), { flag: 'wx' })
     const compiler = new CompilerModule()
@@ -122,12 +128,17 @@ END_IF;`,
     expect((await readFile(join(src, 'LOCATED_VARIABLES.h'), 'utf8')).trim()).toBe('')
     await expect(readFile(join(src, 'program.debug.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     const resource = await readFile(join(src, 'Res0.c'), 'utf8')
-    expect(resource).toContain('EUROSONIC_TASKS_GENERATED')
-    expect(binary.readUInt32LE(0x900)).toBe(0x534b5450)
-    expect(binary.readUInt32LE(0x904)).toBe(1)
-    expect(binary.readUInt32LE(0x908)).toBe(144)
-    expect(binary.readUInt32LE(0x90c)).toBe(2)
-    const tasks = [0, 1].map((index) => {
+    if (legacy) {
+      expect(resource).not.toContain('EUROSONIC_TASKS_GENERATED')
+      expect(binary.readUInt32LE(0x900)).toBe(0)
+    } else {
+      expect(resource).toContain('EUROSONIC_TASKS_GENERATED')
+      expect(binary.readUInt32LE(0x900)).toBe(0x534b5450)
+      expect(binary.readUInt32LE(0x904)).toBe(1)
+      expect(binary.readUInt32LE(0x908)).toBe(144)
+      expect(binary.readUInt32LE(0x90c)).toBe(2)
+    }
+    const tasks = (legacy ? [] : [0, 1]).map((index) => {
       const offset = 0x910 + index * 40
       return {
         name: binary
@@ -138,11 +149,15 @@ END_IF;`,
         priority: binary.readUInt32LE(offset + 36),
       }
     })
-    expect(tasks).toEqual([
-      { name: 'TASK_OVERRUN', intervalMs: 20, priority: 1 },
-      { name: 'TASK_HEARTBEAT', intervalMs: 50, priority: 0 },
-    ])
-    for (const offset of [0x988, 0x98c]) {
+    expect(tasks).toEqual(
+      legacy
+        ? []
+        : [
+            { name: 'TASK_OVERRUN', intervalMs: 20, priority: 1 },
+            { name: 'TASK_HEARTBEAT', intervalMs: 50, priority: 0 },
+          ],
+    )
+    for (const offset of legacy ? [] : [0x988, 0x98c]) {
       const address = binary.readUInt32LE(offset)
       expect(address & 1).toBe(1)
       expect(address).toBeGreaterThanOrEqual(0x081c0401)
@@ -152,21 +167,22 @@ END_IF;`,
     const disassembly = execFileSync(objdump, ['-d', join(build, 'build/output/OpenPLC')], { encoding: 'utf8' })
     await writeFile(join(project, 'arm-disassembly.txt'), disassembly, { flag: 'wx' })
     expect(disassembly).toContain('<MAIN_body__>')
-    expect(disassembly).toContain('<run_task>')
+    if (legacy) expect(disassembly).not.toContain('<run_task>')
+    else expect(disassembly).toContain('<run_task>')
     const probe = join(project, 'native-probe')
     await cp(src, probe, { recursive: true })
     await writeFile(join(probe, 'c_blocks.h'), '')
     await writeFile(
       join(probe, 'probe.c'),
       `#include <assert.h>\n#include <stdio.h>\n#include "POUS.h"\n#include "POUS.c"\n#undef ARDUINO\n#include "debug.c"
-TIME native_time={0}; TIME *plc_task_time(void){return &native_time;}
-unsigned long __tick=0; MAIN RES0__INSTANCE0; HEARTBEAT RES0__INSTANCE1;
+${legacy ? 'TIME __CURRENT_TIME={0};' : 'TIME native_time={0}; TIME *plc_task_time(void){return &native_time;}'}
+unsigned long __tick=0; MAIN RES0__INSTANCE0; ${legacy ? '' : 'HEARTBEAT RES0__INSTANCE1;'}
 uint8_t set_hardware_pwm(uint8_t a,float b,float c){assert(0);return 0;}
-int main(void){ MAIN_init__(&RES0__INSTANCE0,0);HEARTBEAT_init__(&RES0__INSTANCE1,0);
+int main(void){ MAIN_init__(&RES0__INSTANCE0,0);${legacy ? '' : 'HEARTBEAT_init__(&RES0__INSTANCE1,0);'}
 unsigned n=0,total=0;for(;n<4096;++n){plc_retain_variable_t v={0};int r=plc_storage_variable(n,&v);if(!r)break;assert(r==1);total+=v.size;}assert(n<4096&&total==0);
 for(unsigned i=1;i<50;++i){MAIN_body__(&RES0__INSTANCE0);assert(RES0__INSTANCE0.SCANCOUNT.value==i&&RES0__INSTANCE0.WORKCOUNTER.value==0);}
 MAIN_body__(&RES0__INSTANCE0);assert(RES0__INSTANCE0.WORKCOUNTER.value==100000000);MAIN_body__(&RES0__INSTANCE0);assert(RES0__INSTANCE0.WORKCOUNTER.value==100000000);
-for(unsigned i=1;i<=5;++i){HEARTBEAT_body__(&RES0__INSTANCE1);assert(RES0__INSTANCE1.TICKS.value==i);}
+${legacy ? '' : 'for(unsigned i=1;i<=5;++i){HEARTBEAT_body__(&RES0__INSTANCE1);assert(RES0__INSTANCE1.TICKS.value==i);}'}
 printf("descriptors=%u retainedBytes=%u; bounded loop100000000 once; independent heartbeat verified\\n",n,total);return 0;}`,
     )
     const gcc = resolve('.tooling/msys64/ucrt64/bin/gcc.exe')
@@ -208,8 +224,10 @@ printf("descriptors=%u retainedBytes=%u; bounded loop100000000 once; independent
           payloadMd5ForFaultBuild: binary.subarray(48, 64).toString('hex'),
           projectSourceSha256: hash('sha256', await readFile(join(project, 'project-data.json'))),
           stSha256: hash('sha256', await readFile(join(src, 'program.st'))),
-          taskAbi: { address: '0x081C0900', magic: '0x534B5450', version: 1, size: 144, count: 2, tasks },
-          taskName: 'TASK_OVERRUN',
+          taskAbi: legacy
+            ? null
+            : { address: '0x081C0900', magic: '0x534B5450', version: 1, size: 144, count: 2, tasks },
+          taskName: legacy ? 'openplc' : 'TASK_OVERRUN',
           periodMs: 20,
           expectedBudgetMs: 500,
           expectedFaultReason: 2,

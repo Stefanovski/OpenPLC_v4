@@ -20,6 +20,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   connect.mockReset().mockResolvedValue(undefined)
   getMd5Hash.mockReset().mockResolvedValue(expected)
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ mode: 8 }) })
   jest.mocked(ModbusTcpClient).mockImplementation(() => ({ connect, disconnect, getMd5Hash }) as never)
 })
 
@@ -154,6 +155,81 @@ test('disconnects and reports persistent read errors', async () => {
   await jest.advanceTimersByTimeAsync(1000)
   await result
   expect(disconnect).toHaveBeenCalledTimes(2)
+})
+
+test('rejects a matching but stopped program and never sends an automatic START', async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ mode: 16 }) })
+  const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow('SafeOp (16)')
+  await jest.advanceTimersByTimeAsync(1000)
+  await result
+  expect(getMd5Hash).not.toHaveBeenCalled()
+  for (const [url] of jest.mocked(fetch).mock.calls) expect(url).toEqual(new URL('http://test-host/api/plcdiagnostics'))
+})
+
+test('waits for pending STOP/START to reach Op before checking identity', async () => {
+  jest.mocked(fetch).mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ mode: 16 }) } as Response)
+  const result = verifyEurosonicActivation('test-host', expected)
+  await jest.advanceTimersByTimeAsync(500)
+  await result
+  expect(getMd5Hash).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('rejects a transition to SafeOp during the identity read', async () => {
+  let calls = 0
+  global.fetch = jest
+    .fn()
+    .mockImplementation(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ mode: ++calls === 1 ? 8 : 16 }) }))
+  const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow('SafeOp')
+  await jest.advanceTimersByTimeAsync(1000)
+  await result
+  expect(getMd5Hash).toHaveBeenCalledTimes(1)
+})
+
+test.each([null, {}, { mode: '8' }, { mode: 8.5 }, { mode: 4 }])(
+  'does not accept invalid/non-Op diagnostics %j',
+  async (value) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(value) })
+    const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow(
+      'activation was not confirmed',
+    )
+    await jest.advanceTimersByTimeAsync(1000)
+    await result
+    expect(getMd5Hash).not.toHaveBeenCalled()
+  },
+)
+
+test('fails closed when the diagnostics endpoint is missing', async () => {
+  const cancel = jest.fn().mockResolvedValue(undefined)
+  global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404, body: { cancel } })
+  const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow('HTTP 404')
+  await jest.advanceTimersByTimeAsync(1000)
+  await result
+  expect(cancel).toHaveBeenCalledTimes(2)
+})
+
+test.each(['diagnostics timeout', 'invalid JSON'])('reports bounded diagnostics failure: %s', async (message) => {
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: () => Promise.reject(new Error(message)),
+  })
+  const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow(message)
+  await jest.advanceTimersByTimeAsync(1000)
+  await result
+})
+
+test('does not accept an Op response received after the overall deadline', async () => {
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+      return { mode: 8 }
+    },
+  })
+  const result = expect(verifyEurosonicActivation('test-host', expected, 1000)).rejects.toThrow('deadline exceeded')
+  await jest.advanceTimersByTimeAsync(1100)
+  await result
+  expect(getMd5Hash).not.toHaveBeenCalled()
 })
 
 test.each(['plcstop', 'plcstart'] as const)('rejects an HTTP failure from %s', async (command) => {

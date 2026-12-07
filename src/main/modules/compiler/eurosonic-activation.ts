@@ -67,22 +67,50 @@ export async function readEurosonicDiagnostic(host: string): Promise<string | un
 
 export async function verifyEurosonicActivation(host: string, expectedMd5: string, timeoutMs = 20000): Promise<void> {
   const deadline = Date.now() + timeoutMs
+  const requireOp = async () => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new Error('Activation deadline exceeded while checking Op mode.')
+    const response = await fetch(new URL('/api/plcdiagnostics', `http://${host}`), {
+      signal: AbortSignal.timeout(Math.min(1000, remaining)),
+      redirect: 'error',
+      cache: 'no-store',
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`Operating mode unavailable (HTTP ${response.status}).`)
+    }
+    const value: unknown = await response.json()
+    const mode = value && typeof value === 'object' ? (value as Record<string, unknown>).mode : undefined
+    if (typeof mode !== 'number' || !Number.isInteger(mode)) throw new Error('Operating mode unavailable: malformed diagnostics.')
+    if (mode !== 0x08)
+      throw new Error(`Target mode: ${mode === 0x10 ? 'SafeOp' : 'non-Op'} (${mode}); expected Op (8).`)
+    if (Date.now() >= deadline) throw new Error('Activation deadline exceeded while checking Op mode.')
+  }
   let detail = 'Target did not respond.'
   while (Date.now() < deadline) {
     const client = new ModbusTcpClient({ host, port: 502, timeout: Math.min(1000, deadline - Date.now()) })
     try {
+      // A matching MD5 can remain readable after STOP. Check Op first so a
+      // pending restart cannot accept the previous image, and again after the
+      // identity read so a transition back to SafeOp does not report success.
+      await requireOp()
       await client.connect()
       const actualMd5 = (await client.getMd5Hash()).toLowerCase()
-      if (actualMd5 === expectedMd5.toLowerCase()) return
+      if (actualMd5 === expectedMd5.toLowerCase()) {
+        await requireOp()
+        return
+      }
       detail = `Target program: ${actualMd5}; expected: ${expectedMd5}.`
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error)
     } finally {
       client.disconnect()
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(500, deadline - Date.now()))))
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)))
   }
   throw new Error(
-    `PLC program activation was not confirmed. The transfer completed, but the target did not report the new program. ${detail} Check generator firmware and PLC task/stack diagnostics. No automatic retry was started.`,
+    `PLC program activation was not confirmed. The transfer completed, but the target did not confirm both the program identity and Op mode. ${detail} Check generator firmware and PLC task/stack diagnostics. No automatic retry was started.`,
   )
 }

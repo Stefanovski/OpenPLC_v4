@@ -21,6 +21,9 @@ jest.mock('electron', () => ({
 const mode = process.env.GEN2_DEBUG_PROOF_MODE
 const project = process.env.GEN2_DEBUG_PROOF_PROJECT || ''
 const board = 'Eurosonic_Gen2_8KW'
+const alternate = process.env.GEN2_DEBUG_PROOF_VARIANT === 'alternate'
+const countName = alternate ? 'Total' : 'Count'
+const mirrorName = alternate ? 'Echo' : 'Mirror'
 const fixture = (): PLCProjectData => ({
   dataTypes: [],
   pous: [
@@ -30,7 +33,7 @@ const fixture = (): PLCProjectData => ({
         name: 'main',
         language: 'st',
         documentation: 'Isolated debugger fixture: no IO, files or RETAIN.',
-        variables: ['Count', 'Mirror'].map((name) => ({
+        variables: [countName, mirrorName].map((name) => ({
           name,
           class: 'local',
           type: { definition: 'base-type', value: 'udint' },
@@ -38,7 +41,10 @@ const fixture = (): PLCProjectData => ({
           documentation: '',
           debug: true,
         })),
-        body: { language: 'st', value: 'Count := Count + 1;\nMirror := Count;' },
+        body: {
+          language: 'st',
+          value: `${countName} := ${countName} + ${alternate ? 3 : 1};\n${mirrorName} := ${countName};`,
+        },
       },
     },
   ],
@@ -101,8 +107,8 @@ const checkProject = (existing = false) => checkedFixturePath(project, process.e
     const src = join(project, 'build', board, 'src')
     expect((await readFile(join(src, 'LOCATED_VARIABLES.h'), 'utf8')).trim()).toBe('')
     const verified = await loadVerifiedDebugSource(request(data))
-    const count = verified.metadata.variables.find((v) => v.path.endsWith('.COUNT'))!
-    const mirror = verified.metadata.variables.find((v) => v.path.endsWith('.MIRROR'))!
+    const count = verified.metadata.variables.find((v) => v.path.endsWith('.' + countName.toUpperCase()))!
+    const mirror = verified.metadata.variables.find((v) => v.path.endsWith('.' + mirrorName.toUpperCase()))!
     expect(count).toBeDefined()
     expect(mirror).toBeDefined()
     const statements = verified.metadata.statements.filter(
